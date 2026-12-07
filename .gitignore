@@ -18,3 +18,6 @@ pilot/external-footage/*.mpg
 pilot/external-footage/*.webm
 pilot/external-footage/*.ogv
 pilot/external-footage/*.mp4
+
+/data/
+.venv-roadguard/
