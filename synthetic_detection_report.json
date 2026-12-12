@@ -1,0 +1,10 @@
+{
+  "ap50_101point": 1.0,
+  "max_recall": 1.0,
+  "ground_truth_boxes": 90,
+  "test_images": 120,
+  "internal_gate_passed": false,
+  "production_approved": false,
+  "scope": "Generated rectangle detection only; fixed threshold connected components, not field pothole detection",
+  "synthetic": true
+}
