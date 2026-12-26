@@ -11,6 +11,7 @@ RoadGuard is a road-hazard software pilot. Its Vite dashboard and simulation dem
 | Explore the dashboard | [src](src) |
 | Inspect the persistent API | [server](server) |
 | Work with synthetic scenarios | [sim](sim) |
+| Run the separate C/C++ Linux telemetry learning lab | [vehicle-telemetry-lab](vehicle-telemetry-lab) |
 | Evaluate the video pipeline | [vision](vision) |
 | Prepare pilot inputs | [pilot](pilot) |
 
