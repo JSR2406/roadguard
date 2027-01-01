@@ -166,7 +166,7 @@ export default function App() {
   };
   const repair = () => {
     if (!selected) return;
-    try { commit(requestResolution(hazards, selected.id, Date.now()), 'Response / clearance requested locally. Two fresh, independent explicit clear observations are required to validate completion.'); useLocation(selected); setFinding('clear'); }
+    try { commit(requestResolution(hazards, selected.id, Date.now()), 'Local review / clearance request recorded. No service was contacted. Two fresh, independent explicit clear observations are required to validate completion.'); useLocation(selected); setFinding('clear'); }
     catch (engineError) { setError(`Response request rejected: ${messageOf(engineError)}`); }
   };
   const reset = () => {
@@ -251,7 +251,7 @@ export default function App() {
                 <div className="evidence-location"><span className="eyebrow">HAZARD {String(hazards.indexOf(selected) + 1).padStart(2, '0')}</span><h3>{segmentName(selected.segmentId)}</h3><p>{hazardLabel(selected)} · {selected.offsetM} m · direction {selected.direction === 1 ? '+1' : '−1'}</p><span className={`status-badge ${selected.status}`}>{priorityScore(selected, now) === 0 && selected.status !== 'repaired' ? 'Expired — fresh evidence required' : STATUS_LABELS[selected.status]}</span></div>
                 <div className="evidence-summary"><span><strong>{new Set(selected.observations.filter(o => o.observedAt >= selected.firstSeen).map(o => o.sourceId)).size}</strong>episode sources</span><span><strong>{selected.observations.length}</strong>observations</span></div>
                 <div className="evidence-timeline">{[...selected.observations].sort((a, b) => b.observedAt - a.observedAt).map(o => <div className="evidence-item" key={o.id}><span className={`evidence-dot ${o.finding}`} /><div><strong>{o.sourceId}<span>{Math.round(o.confidence * 100)}%</span></strong><p>{o.finding === 'clear' ? 'Explicit clearance' : hazardLabel(o)} · {o.lighting ?? 'unknown'} lighting · {o.clearView ? 'clear view' : 'obstructed view'}</p><time dateTime={new Date(o.observedAt).toISOString()}>{time(o.observedAt)} · {o.sourceType}</time></div></div>)}</div>
-                {selected.repairRequestedAt !== undefined && <p className="repair-time">Response requested {time(selected.repairRequestedAt)}</p>}
+                {selected.repairRequestedAt !== undefined && <p className="repair-time">Local request recorded {time(selected.repairRequestedAt)}</p>}
                 <div className="evidence-actions"><button className="button secondary" onClick={() => { useLocation(selected); setNotice('Observation form aligned to the selected hazard. Choose a source and submit evidence.'); }}>Use this location<ArrowRight size={15} aria-hidden="true" /></button><button className="button primary" disabled={selected.status !== 'verified' || priorityScore(selected, now) === 0} onClick={repair}><Wrench size={15} aria-hidden="true" />{(selected.hazardType ?? 'pothole') === 'pothole' ? 'Request repair' : 'Request response / clearance'}</button></div>
                 <p className="helper">Resolution requires two fresh independent explicit clear observations. Possible animal incidents require human review; no injury, death or accident is inferred. No automatic emergency reporting.</p>
               </div> : <div className="empty-state"><MapPin size={28} aria-hidden="true" /><strong>No hazard selected</strong><span>Submit evidence to create the first record.</span></div>}

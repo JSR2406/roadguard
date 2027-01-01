@@ -32,7 +32,7 @@ describe('interactive synthetic workspace', () => {
     await user.selectOptions(screen.getAllByLabelText('Route')[0], 'parallel');
     expect(warnings.textContent).not.toContain('critical pothole');
     await user.click(screen.getByRole('button', { name: 'Server workspace' }));
-    expect(screen.getByText('Disconnected', { exact: false })).toBeTruthy();
+    expect(screen.getByRole('status', { name: 'Pilot connection status' }).textContent).toContain('Disconnected');
     expect(screen.queryByLabelText('Vehicle 01 warnings')).toBeNull();
   });
 
@@ -104,7 +104,7 @@ describe('server-backed UI against a real ephemeral API', () => {
       server = createRoadguardServer({ databasePath: path.join(folder, 'test.sqlite'), credentials, allowedOrigin: 'http://localhost:3000' });
       port = await listen();
       await user.click(screen.getByRole('button', { name: 'Refresh connection' }));
-      await waitFor(() => expect(screen.getByRole('status', { name: 'Pilot operation status' }).textContent).toContain('Connected to persistent'));
+      await waitFor(() => expect(screen.getByRole('status', { name: 'Pilot operation status' }).textContent).toContain('Connected to pilot API'));
       expect(screen.getByText('Animal on road', { selector: 'td' })).toBeTruthy();
       await user.click(screen.getByRole('button', { name: 'Disconnect / clear tokens' }));
       expect((screen.getByLabelText('reader token') as HTMLInputElement).value).toBe('');
@@ -112,4 +112,44 @@ describe('server-backed UI against a real ephemeral API', () => {
       expect(screen.queryByText('Animal on road', { selector: 'td' })).toBeNull();
     } finally { cleanup(); await server.shutdown(); rmSync(folder, { recursive: true, force: true }); }
   }, 20000);
+});
+
+describe('local device permission and data minimization', () => {
+  it('clears browser-only GPS and ignores late callbacks after stop or disconnect', async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, 'geolocation');
+    let callback: PositionCallback | undefined;
+    const clearWatch = vi.fn();
+    Object.defineProperty(navigator, 'geolocation', {
+      configurable: true,
+      value: {
+        watchPosition: (next: PositionCallback) => { callback = next; return 17; },
+        clearWatch,
+      },
+    });
+    // Synthetic coordinates do not represent the user's real device.
+    const position = { coords: { latitude: 0, longitude: 0.001, accuracy: 5, heading: null, speed: null, altitude: null, altitudeAccuracy: null }, timestamp: 0 } as GeolocationPosition;
+    try {
+      const user = userEvent.setup();
+      render(<LiveWorkspace />);
+      await user.click(screen.getByRole('button', { name: 'Use device GPS' }));
+      callback?.(position);
+      await screen.findByRole('link', { name: 'Open map (shares location with OpenStreetMap)' });
+      await user.click(screen.getByRole('button', { name: 'Stop GPS watch' }));
+      expect(clearWatch).toHaveBeenCalledWith(17);
+      expect(screen.queryByRole('link', { name: /Open map/ })).toBeNull();
+      callback?.(position);
+      expect(screen.queryByRole('link', { name: /Open map/ })).toBeNull();
+      await user.click(screen.getByRole('button', { name: 'Use device GPS' }));
+      callback?.(position);
+      await screen.findByRole('link', { name: /Open map/ });
+      await user.click(screen.getByRole('button', { name: 'Disconnect / clear tokens' }));
+      expect(screen.queryByRole('link', { name: /Open map/ })).toBeNull();
+      expect(clearWatch).toHaveBeenCalledTimes(2);
+      expect(localStorage.length).toBe(0);
+    } finally {
+      cleanup();
+      if (original) Object.defineProperty(navigator, 'geolocation', original);
+      else Reflect.deleteProperty(navigator, 'geolocation');
+    }
+  });
 });
