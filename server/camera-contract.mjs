@@ -9,7 +9,7 @@ const severityFor = { pothole: 'medium', animal_on_road: 'high', animal_incident
 const fail = (reason, details = {}) => ({ ok: false, reason, ...details });
 const object = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 const finite = (v, min, max) => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max;
-const text = (v, max = 160) => typeof v === 'string' && v.length > 0 && v.length <= max && v.trim() === v && !/[\x00-\x1f\x7f]/.test(v);
+const text = (v, max = 160) => typeof v === 'string' && v.length > 0 && v.length <= max && v.isWellFormed() && v.trim() === v && !/[\x00-\x1f\x7f]/.test(v);
 const exact = (v, allowed) => object(v) && Object.keys(v).every(k => allowed.has(k));
 
 /** Validate a versioned, strict JSON-line envelope. Times are Unix epoch milliseconds. */

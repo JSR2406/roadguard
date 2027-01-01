@@ -6,11 +6,13 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as engine from '../src/engine.ts';
-import { convertEnvelope } from './camera-contract.mjs';
+import { convertEnvelope, validateCameraEnvelope } from './camera-contract.mjs';
 
 const SEGMENTS = Object.freeze({ 'main-east': 1200, 'parallel-east': 1200, 'branch-north': 800 });
 const MAX_BODY = 64 * 1024;
 const EVENT_PAGE = 100;
+const SAFETY_NOTICE = 'Unvalidated pilot observations only. Not for driving or emergency assistance. No emergency or repair dispatch is connected; no alert does not establish a safe road.';
+const safety = Object.freeze({ roadSafetyValidated: false, emergencyDispatch: false, dataProvenance: 'unvalidated-pilot-inputs', warning: SAFETY_NOTICE });
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.woff2': 'font/woff2' };
 class ApiError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -90,8 +92,9 @@ async function ndjsonBody(req) {
 
 /** Single-process, single-node pilot. Returns an unbound node:http Server; call listen(0) in tests. */
 export function createRoadguardServer(options = {}) {
-  const { databasePath = ':memory:', credentials, allowedOrigin, staticDir, cameraMatcher, pilotRegion = 'Pune/Pimpri-Chinchwad', pilotCorridor = 'UNSELECTED' } = options;
+  const { databasePath = ':memory:', credentials, allowedOrigin, staticDir, cameraMatcher, pilotRegion = 'Pune/Pimpri-Chinchwad', pilotCorridor = 'UNSELECTED', maxReplayEntriesPerSource = 10_000 } = options;
   const now = options.now ?? Date.now;
+  if (!Number.isInteger(maxReplayEntriesPerSource) || maxReplayEntriesPerSource < 1 || maxReplayEntriesPerSource > 100_000) throw new Error('Invalid replay capacity');
   if (!Array.isArray(credentials) || !credentials.length) throw new Error('Credentials are required');
   const tokenSet = new Set(), identities = new Set();
   const registered = credentials.map(item => {
@@ -127,11 +130,15 @@ export function createRoadguardServer(options = {}) {
   const eventInsert = db.prepare('INSERT INTO events(payload) VALUES (?)');
   const replayGet = db.prepare('SELECT payload,receipt,status FROM replays WHERE source_id=? AND observation_id=?');
   const replayInsert = db.prepare('INSERT INTO replays VALUES (?, ?, ?, ?, ?)');
+  const replayCount = db.prepare('SELECT COUNT(*) AS count FROM replays WHERE source_id=?');
+  const boundObservationId = (sourceId, id) => `source:${encodeURIComponent(sourceId)}:${encodeURIComponent(id)}`;
+  const legacyFrame = (sourceId, id) => hazards.some(h => h.observations.some(o => o.id === boundObservationId(sourceId, id)));
+  const atReplayCapacity = sourceId => Number(replayCount.get(sourceId).count) >= maxReplayEntriesPerSource;
   const eventsGet = db.prepare('SELECT id,payload FROM events WHERE id > ? ORDER BY id LIMIT ?');
   const cursorGet = db.prepare('SELECT COALESCE(MAX(id), 0) AS cursor FROM events');
   const cursor = () => Number(cursorGet.get().cursor);
   const limits = new Map();
-  const metrics = { requests: 0, errors: 0, rejectedObservations: 0, acceptedObservations: 0, cameraRecords: 0, cameraAccepted: 0, cameraRejected: 0 };
+  const metrics = { requests: 0, errors: 0, rejectedObservations: 0, acceptedObservations: 0, cameraRecords: 0, cameraAccepted: 0, cameraIgnored: 0, cameraRejected: 0 };
   function rate(key) {
     const time = Date.now();
     for (const [entry, bucket] of limits) if (time - bucket.start >= 60_000) limits.delete(entry);
@@ -218,9 +225,9 @@ export function createRoadguardServer(options = {}) {
       }
       if (req.method === 'GET' && url.pathname === '/healthz') return send(200, { status: 'ok' });
       if (req.method === 'GET' && url.pathname === '/api/readiness') return send(200, {
-        status: 'pilot', roadSafetyValidated: false, warning: 'NOT road-safety validated',
+        status: 'pilot', ...safety,
         deployment: 'single-node', storage: databasePath === ':memory:' ? 'ephemeral-sqlite' : 'persistent-sqlite',
-        authenticationRequired: true, registeredSources: identities.size, corsConfigured: Boolean(allowedOrigin), staticServing: Boolean(staticDir),
+        authenticationRequired: true, maxReplayEntriesPerSource, registeredSources: identities.size, corsConfigured: Boolean(allowedOrigin), staticServing: Boolean(staticDir),
         pilotRegion, pilotCorridor, locationModel: cameraMatcher ? 'injected route matcher' : 'fixed road segments, not real GPS', cameraIngestion: Boolean(cameraMatcher), segments: SEGMENTS,
       });
       if (req.method === 'GET' && url.pathname === '/api/metrics') {
@@ -228,7 +235,7 @@ export function createRoadguardServer(options = {}) {
         return send(200, { ...metrics, activeHazards: hazards.filter(item => item.status !== 'repaired').length, eventCursor: cursor(), registeredSources: identities.size, roadSafetyValidated: false });
       }
       if (req.method === 'GET' && url.pathname === '/api/hazards') {
-        authenticate(req, ['reader', 'authority', 'source']);
+        authenticate(req, ['reader', 'authority']);
         return send(200, { hazards, cursor: cursor() });
       }
       if (req.method === 'GET' && url.pathname === '/api/events') {
@@ -250,10 +257,12 @@ export function createRoadguardServer(options = {}) {
           if (prior.payload !== payload) throw new ApiError(409, 'Observation ID payload conflict');
           return send(prior.status, { ...JSON.parse(prior.receipt), replayed: true });
         }
+        if (legacyFrame(credential.sourceId, input.id)) throw new ApiError(409, 'Legacy observation ID has no verifiable replay receipt');
+        if (atReplayCapacity(credential.sourceId)) throw new ApiError(429, 'Replay ledger capacity reached; new evidence not stored');
         const time = now();
         const evidenceWindow = !input.hazardType || input.hazardType === 'pothole' ? 900_000 : 30_000;
         const qualified = input.confidence >= 0.7 && input.clearView && time - input.observedAt <= evidenceWindow && input.observedAt - time <= 5000;
-        const bound = { ...input, id: `source:${encodeURIComponent(input.sourceId)}:${encodeURIComponent(input.id)}` };
+        const bound = { ...input, id: boundObservationId(input.sourceId, input.id) };
         let next = hazards;
         if (qualified) {
           try { next = engine.ingestObservation(hazards, bound, time); }
@@ -270,29 +279,77 @@ export function createRoadguardServer(options = {}) {
         const credential = authenticate(req, ['source']);
         if (!cameraMatcher) throw new ApiError(503, 'Camera route matcher is not configured');
         const records = await ndjsonBody(req);
-        const seen = new Set(); const receipts = [];
+        const receipts = [];
         for (const record of records) {
           metrics.cameraRecords++;
-          const checked = convertEnvelope(record, { matcher: cameraMatcher, seenFrameIds: seen, now: now() });
-          if (!checked.ok) { metrics.cameraRejected++; receipts.push(checked); continue; }
-          if (checked.observation.sourceId !== credential.sourceId || checked.observation.sourceType !== credential.sourceType) { metrics.cameraRejected++; receipts.push({ ok: false, reason: 'source-identity-mismatch' }); continue; }
-          const input = checked.observation;
-          if (!Object.hasOwn(SEGMENTS, input.segmentId) || input.offsetM > SEGMENTS[input.segmentId]) { metrics.cameraRejected++; receipts.push({ ok: false, frameId: input.id, reason: 'unsupported-road-segment' }); continue; }
-          const bound = { ...input, id: `source:${encodeURIComponent(input.sourceId)}:${encodeURIComponent(input.id)}` };
-          if (hazards.some(hazard => hazard.observations.some(item => item.id === bound.id))) { receipts.push({ ok: true, frameId: input.id, status: 'replayed' }); continue; }
-          let next;
-          try { next = engine.ingestObservation(hazards, bound, now()); } catch { metrics.cameraRejected++; receipts.push({ ok: false, frameId: input.id, reason: 'observation-rejected' }); continue; }
-          const changed = canonical(next) !== canonical(hazards);
-          commit(next, { type: 'camera.observation', at: now(), sourceId: input.sourceId, frameId: input.id, status: changed ? 'accepted' : 'ignored' });
-          metrics.cameraAccepted++;
-          receipts.push({ ok: true, frameId: input.id, status: changed ? 'accepted' : 'ignored' });
+          // Validate shape and bind source identity before invoking a matcher or
+          // consulting the replay ledger. Replay lookup allows an already recorded
+          // exact envelope to be acknowledged after its evidence timestamp expires.
+          const structural = validateCameraEnvelope(record, { now: record?.receiveTime });
+          if (!structural.ok) { metrics.cameraRejected++; receipts.push(structural); continue; }
+          const envelope = structural.envelope;
+          if (envelope.sourceId !== credential.sourceId || envelope.sourceType !== credential.sourceType) {
+            metrics.cameraRejected++; receipts.push({ ok: false, reason: 'source-identity-mismatch' }); continue;
+          }
+          const frameId = envelope.frameId;
+          // Raw GPS, heading, route refs, device identifiers and envelopes are not
+          // stored in the ledger or audit. The digest binds an exact retry only.
+          const fingerprint = 'camera-v1:sha256:' + createHash('sha256').update(canonical(envelope)).digest('hex');
+          const prior = replayGet.get(credential.sourceId, frameId);
+          if (prior) {
+            if (prior.payload !== fingerprint) {
+              metrics.cameraRejected++; receipts.push({ ok: false, frameId, status: 'conflict', reason: 'frame-id-payload-conflict' });
+            } else {
+              const original = JSON.parse(prior.receipt);
+              receipts.push({ ...original, status: 'replayed', originalStatus: original.status, replayed: true });
+            }
+            continue;
+          }
+          if (legacyFrame(credential.sourceId, frameId)) {
+            metrics.cameraRejected++; receipts.push({ ok: false, frameId, status: 'conflict', reason: 'legacy-frame-no-verifiable-receipt' }); continue;
+          }
+          if (atReplayCapacity(credential.sourceId)) {
+            metrics.cameraRejected++; receipts.push({ ok: false, frameId, status: 'unavailable', reason: 'replay-ledger-capacity-reached' }); continue;
+          }
+          const time = now();
+          let checked;
+          try { checked = convertEnvelope(envelope, { matcher: cameraMatcher, now: time }); }
+          catch { metrics.cameraRejected++; receipts.push({ ok: false, frameId, status: 'unavailable', reason: 'route-matcher-unavailable' }); continue; }
+          let next = hazards;
+          let receipt;
+          if (!checked.ok) {
+            receipt = { ok: false, frameId, status: 'rejected', reason: checked.reason, replayed: false };
+          } else {
+            const input = checked.observation;
+            const evidenceWindow = input.hazardType === 'pothole' ? 900_000 : 30_000;
+            if (!Object.hasOwn(SEGMENTS, input.segmentId) || input.offsetM > SEGMENTS[input.segmentId]) {
+              receipt = { ok: false, frameId, status: 'rejected', reason: 'unsupported-road-segment', replayed: false };
+            } else if (input.confidence < .7 || !input.clearView || time - input.observedAt > evidenceWindow || input.observedAt - time > 5000) {
+              receipt = { ok: false, frameId, status: 'rejected', reason: 'evidence-quality-or-timestamp-outside-policy', replayed: false };
+            } else {
+              try {
+                next = engine.ingestObservation(hazards, { ...input, id: boundObservationId(input.sourceId, input.id) }, time);
+                receipt = { ok: true, frameId, status: canonical(next) !== canonical(hazards) ? 'accepted' : 'ignored', replayed: false };
+              } catch {
+                receipt = { ok: false, frameId, status: 'rejected', reason: 'observation-rejected', replayed: false };
+              }
+            }
+          }
+          // Store the digest and receipt in the same transaction as hazard/audit
+          // so restart or batch retry cannot change a frame's outcome.
+          commit(next, { type: 'camera.observation', at: time, sourceId: credential.sourceId, frameId, status: receipt.status },
+            [credential.sourceId, frameId, fingerprint, JSON.stringify(receipt), receipt.ok ? 200 : 422]);
+          if (receipt.status === 'accepted') metrics.cameraAccepted++;
+          else if (receipt.status === 'ignored') metrics.cameraIgnored++;
+          else metrics.cameraRejected++;
+          receipts.push(receipt);
         }
-        return send(200, { receipts, count: receipts.length });
+        return send(200, { receipts, count: receipts.length, ...safety });
       }
       if (req.method === 'POST' && url.pathname === '/api/alerts') {
         authenticate(req, ['reader', 'authority']);
         const input = vehicle(await jsonBody(req));
-        return send(200, { alerts: engine.getAlerts(hazards, input, now()) });
+        return send(200, { alerts: engine.getAlerts(hazards, input, now()), ...safety });
       }
       const resolution = /^\/api\/hazards\/([^/]+)\/resolve$/.exec(url.pathname);
       if (req.method === 'POST' && resolution) {
@@ -304,7 +361,7 @@ export function createRoadguardServer(options = {}) {
         const next = (engine.requestResolution ?? engine.requestRepair)(hazards, id, now());
         if (canonical(next) === canonical(hazards)) throw new ApiError(409, 'Hazard is not eligible for resolution');
         commit(next, { type: 'resolution.requested', at: now(), hazardId: id });
-        return send(200, { hazard: hazards.find(item => item.id === id) });
+        return send(200, { hazard: hazards.find(item => item.id === id), responseStatus: 'recorded-locally-only', ...safety });
       }
       if (url.pathname === '/api' || url.pathname.startsWith('/api/')) throw new ApiError(404, 'Not found');
       // Check raw path before URL normalization can erase traversal components.

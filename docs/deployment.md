@@ -116,3 +116,9 @@ Monitor process health, storage capacity, backup age, HTTP error/rejection rates
 ## 8. Release blockers
 
 See `reports/validation-report.md`. Required outstanding inputs include permitted trained model weights and independently labelled local footage, calibrated physical camera positioning, road graph/GPS integration, camera feed permissions, real-device delivery testing, Docker runtime verification, TLS deployment, retention/load testing and a qualified closed-track safety review. Passing software tests does not override these gates.
+
+### Location and replay privacy
+
+The browser GPS check is opt-in, held only in memory, cleared when stopped, disconnected, or reader context changes, and not included in pilot API payloads. The external map link explicitly warns of coordinate sharing and is never opened automatically. Do not use this pilot for emergency assistance or driving. The replay ledger and incident logs retain sensitive mapped pilot coordinates/source IDs, not raw camera/GPS envelopes; protect backups, apply an approved retention policy before any real capture, and do not use unconsented location/device records. The default 10,000 receipt limit per enrolled source is a fail-closed test-pilot capacity guard, not a storage lifecycle solution.
+
+The pull-request workflow only builds and verifies the synthetic pilot; Pages deployment remains restricted to its existing main/manual workflow.

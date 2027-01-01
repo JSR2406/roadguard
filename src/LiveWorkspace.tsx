@@ -38,7 +38,14 @@ export default function LiveWorkspace() {
   const latestCursor = useRef(0);
   const alertGeneration = useRef(0);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; session.current++; }; }, []);
-  useEffect(() => { if (!gpsActive) return undefined; const stop = startGpsWatch(setGps, setGps); return () => stop(); }, [gpsActive]);
+  useEffect(() => {
+    if (!gpsActive) return undefined;
+    let stopped = false;
+    const update = (next: GpsState) => { if (!stopped && mounted.current) setGps(next); };
+    const stop = startGpsWatch(update, update);
+    return () => { stopped = true; stop(); };
+  }, [gpsActive]);
+  const stopGps = () => { setGpsActive(false); setGps({ status: 'idle' }); };
 
   async function api<T>(path: string, token: string, body?: unknown): Promise<T> {
     if (!token.trim()) throw new Error('A token for this role is required.');
@@ -62,7 +69,7 @@ export default function LiveWorkspace() {
   async function connect(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError('');
     const generation = ++session.current;
-    try { await refresh(credentials.reader, generation); if (mounted.current && generation === session.current) { setConnected(true); setNotice('Connected to persistent pilot storage. No synthetic records are uploaded.'); } }
+    try { await refresh(credentials.reader, generation); if (mounted.current && generation === session.current) { setConnected(true); setNotice('Connected to pilot API. No synthetic demo records are uploaded.'); } }
     catch (err) { setError(err instanceof Error ? err.message : 'Connection failed'); }
     finally { setBusy(false); }
   }
@@ -88,7 +95,7 @@ export default function LiveWorkspace() {
     finally { setBusy(false); }
   }
   const disconnect = () => {
-    session.current++; latestCursor.current = 0; alertGeneration.current++; setConnected(false); setCredentials(emptyCredentials); setHazards([]); setAlerts([]); setCursor(0); setLastRefresh(undefined); setNotice('Disconnected. In-memory tokens cleared.'); setError('');
+    session.current++; latestCursor.current = 0; alertGeneration.current++; stopGps(); setConnected(false); setCredentials(emptyCredentials); setHazards([]); setAlerts([]); setCursor(0); setLastRefresh(undefined); setNotice('Disconnected. In-memory tokens and GPS location cleared.'); setError('');
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -115,30 +122,30 @@ export default function LiveWorkspace() {
 
   return <main className="pilot-workspace">
     <header><p className="eyebrow">SELF-HOSTED PILOT</p><h1>{t('server')}</h1><p>Authenticated API · server-side evidence · single-node SQLite</p></header>
-    <div className="simulation-banner"><div><strong>Not road-safety validated.</strong><span>Fixed road segments, manually supplied location, no connected camera or GPS. {t('animalIncident')}; no emergency service is contacted.</span></div></div>
+    <div className="simulation-banner"><div><strong>Not road-safety validated.</strong><span>Unvalidated pilot inputs and fixed road segments, not driving advice. {t('animalIncident')}; no emergency or repair dispatch. No alert is not evidence of a safe road.</span></div></div>
     {error && <p role="alert" className="error-banner">{error}</p>}
     <p role="status" aria-label="Pilot operation status" className="notice">{notice}</p>
     <section className="panel pilot-section"><h2>Vehicle input bridge</h2>
       <p>Use device GPS only with permission. This browser check is not a vehicle-camera or CAN connection; real cars must publish the authenticated JSON-line camera/GPS contract in <code>docs/integration-contract.md</code>.</p>
-      <div className="pilot-fields"><button className="button secondary" type="button" onClick={() => setGpsActive(value => !value)}>{gpsActive ? 'Stop GPS watch' : 'Use device GPS'}</button><button className="button secondary" type="button" onClick={() => void inspectBrowserCamera().then(setCamera)}>Check browser camera</button><span className="subtle-pill">GPS: {gps.status}</span><span className="subtle-pill">Camera: {camera.status}</span></div>
-      <p>{gps.message ?? (gps.latitude !== undefined ? `Live position ${gps.latitude.toFixed(5)}, ${gps.longitude?.toFixed(5)} · ±${Math.round(gps.accuracyM ?? 0)} m` : 'No location received.')}</p>
+      <div className="pilot-fields"><button className="button secondary" type="button" onClick={() => gpsActive ? stopGps() : setGpsActive(true)}>{gpsActive ? 'Stop GPS watch' : 'Use device GPS'}</button><button className="button secondary" type="button" onClick={() => void inspectBrowserCamera().then(setCamera)}>Check browser camera</button><span className="subtle-pill">GPS: {gps.status}</span><span className="subtle-pill">Camera: {camera.status}</span></div>
+      <p>{gps.message ?? (gps.latitude !== undefined ? `Browser-local position check · ±${Math.round(gps.accuracyM ?? 0)} m (not sent to pilot API)` : 'No location received.')}</p>
       <p>{camera.message}</p>
-      {gps.latitude !== undefined && gps.longitude !== undefined && <a className="button secondary" href={openStreetMapUrl(gps.latitude, gps.longitude)} target="_blank" rel="noreferrer">Open current position in OpenStreetMap</a>}
-      <p className="helper">A map link is only a visualisation. The server will not convert this browser position into a hazard location without a deployed route matcher, accuracy threshold and heading check.</p>
+      {gpsActive && gps.latitude !== undefined && gps.longitude !== undefined && <a className="button secondary" href={openStreetMapUrl(gps.latitude, gps.longitude)} target="_blank" rel="noreferrer">Open map (shares location with OpenStreetMap)</a>}
+      <p className="helper">GPS stays in browser memory until stopped or disconnected; opening the external map intentionally shares the coordinates with that map provider. No GPS or browser-camera data is sent to the pilot API by this control.</p>
     </section>
     <section className="panel pilot-section"><h2>Connection and access</h2>
       <p>Use credentials provisioned on your server. Never paste tokens into chat. Reader access is required; authority and source tokens are optional and role-separated.</p>
       <form onSubmit={connect} className="pilot-fields">
-        {(['reader', 'authority', 'source'] as const).map(role => <label className="field" key={role}>{role} token<input aria-label={`${role} token`} disabled={busy} type="password" autoComplete="off" value={credentials[role]} onChange={e => { setCredentials({ ...credentials, [role]: e.target.value }); if (role === 'reader') { session.current++; setConnected(false); setHazards([]); setAlerts([]); } }} /></label>)}
+        {(['reader', 'authority', 'source'] as const).map(role => <label className="field" key={role}>{role} token<input aria-label={`${role} token`} disabled={busy} type="password" autoComplete="off" value={credentials[role]} onChange={e => { setCredentials({ ...credentials, [role]: e.target.value }); if (role === 'reader') { session.current++; latestCursor.current = 0; alertGeneration.current++; stopGps(); setConnected(false); setHazards([]); setAlerts([]); setCursor(0); setLastRefresh(undefined); } }} /></label>)}
         <button className="button primary" disabled={busy || !credentials.reader}>{connected ? 'Refresh connection' : 'Connect'}</button>
         <button className="button secondary" type="button" disabled={busy} onClick={disconnect}>Disconnect / clear tokens</button>
       </form>
-      <p>{connected ? 'Connected' : 'Disconnected'} · event cursor {cursor} · {lastRefresh ? `Snapshot received ${new Date(lastRefresh).toLocaleTimeString()}` : 'No server snapshot'}</p>
+      <p role="status" aria-label="Pilot connection status">{connected ? 'Connected' : 'Disconnected'} · event cursor {cursor} · {lastRefresh ? `Snapshot received ${new Date(lastRefresh).toLocaleTimeString()}` : 'No server snapshot'}</p>
     </section>
     {connected && <>
-      <section className="panel pilot-section"><h2>Authority response queue ({hazards.length})</h2>
-        <p>Snapshots refresh every 5 s. Expiry is not clearance; animal-on-road reports expire after 60 s and incident reports after 5 min.</p>
-        {!hazards.length ? <p>No server evidence yet. Submit a permitted source observation below.</p> : <div className="table-scroll"><table><thead><tr><th>Hazard</th><th>Location</th><th>Status</th><th>Authority action</th></tr></thead><tbody>{hazards.map(h => <tr key={h.id}><td>{hazardLabel(h)}</td><td>{h.segmentId} · {h.offsetM} m</td><td>{h.status}</td><td><button className="button secondary" disabled={busy || !credentials.authority || h.status !== 'verified'} onClick={() => void action(async () => { await api(`/api/hazards/${encodeURIComponent(h.id)}/resolve`, credentials.authority, {}); await refresh(); setNotice('Response requested. Fresh independent clear evidence is still required.'); })}>Request response</button></td></tr>)}</tbody></table></div>}
+      <section className="panel pilot-section"><h2>Local review queue ({hazards.length})</h2>
+        <p>Requests are recorded locally only; they do not contact emergency services or repair crews. Snapshots refresh every 5 s. Expiry is not clearance; animal-on-road reports expire after 60 s and incident reports after 5 min.</p>
+        {!hazards.length ? <p>No server evidence yet. Submit a permitted source observation below.</p> : <div className="table-scroll"><table><thead><tr><th>Hazard</th><th>Location</th><th>Status</th><th>Authority action</th></tr></thead><tbody>{hazards.map(h => <tr key={h.id}><td>{hazardLabel(h)}</td><td>{h.segmentId} · {h.offsetM} m</td><td>{h.status}</td><td><button className="button secondary" disabled={busy || !credentials.authority || h.status !== 'verified'} onClick={() => void action(async () => { await api(`/api/hazards/${encodeURIComponent(h.id)}/resolve`, credentials.authority, {}); await refresh(); setNotice('Local review request recorded; no external assistance or repair team contacted. Fresh independent clear evidence is still required.'); })}>Record review request</button></td></tr>)}</tbody></table></div>}
       </section>
       <section className="panel pilot-section"><h2>Enrolled source — manual observation</h2><p>For integration testing only. A confidence value is not a measured model score. Repeated frames from one enrolled source cannot independently corroborate a hazard.</p>
         <form onSubmit={submit}>

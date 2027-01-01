@@ -13,5 +13,6 @@ export interface RoadguardOptions {
   now?: () => number;
   staticDir?: string;
   cameraMatcher?: GpsRouteMatcher;
+  maxReplayEntriesPerSource?: number;
 }
 export function createRoadguardServer(options: RoadguardOptions): Server & { shutdown(): Promise<void> };

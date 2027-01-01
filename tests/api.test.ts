@@ -47,11 +47,13 @@ test('authentication, role boundaries, registered source identity and public rea
   assert.equal((await call('/healthz')).status, 200);
   const readiness = await call('/api/readiness');
   assert.equal(readiness.body.roadSafetyValidated, false);
+  assert.equal(readiness.body.emergencyDispatch, false);
   assert.equal(JSON.stringify(readiness.body).includes(tokens.source), false);
   assert.equal((await call('/api/hazards')).status, 401);
   assert.equal((await call('/api/hazards', 'invalid')).status, 401);
   assert.equal((await call(`/api/hazards?token=${tokens.reader}`)).status, 400);
-  for (const token of Object.values(tokens)) assert.equal((await call('/api/hazards', token)).status, 200);
+  for (const token of [tokens.reader, tokens.authority]) assert.equal((await call('/api/hazards', token)).status, 200);
+  for (const token of [tokens.source, tokens.second]) assert.equal((await call('/api/hazards', token)).status, 403);
   assert.equal((await call('/api/observations', tokens.reader, observation('a'))).status, 403);
   assert.equal((await call('/api/alerts', tokens.source, vehicle)).status, 403);
   assert.equal((await call('/api/events', tokens.source)).status, 403);
@@ -120,7 +122,10 @@ test('API alerts, authority resolution and independent post-request clear eviden
   const id = (await call('/api/hazards', tokens.reader)).body.hazards[0].id;
   assert.equal((await call('/api/alerts', tokens.reader, vehicle)).body.alerts.length, 1);
   assert.equal((await call('/api/alerts', tokens.reader, { ...vehicle, route: [{ segmentId: 'parallel-east', direction: 1, lengthM: 1200 }] })).body.alerts.length, 0);
-  assert.equal((await call(`/api/hazards/${encodeURIComponent(id)}/resolve`, tokens.authority, {})).body.hazard.status, 'repair_pending');
+  const requested = await call(`/api/hazards/${encodeURIComponent(id)}/resolve`, tokens.authority, {});
+  assert.equal(requested.body.hazard.status, 'repair_pending');
+  assert.equal(requested.body.emergencyDispatch, false);
+  assert.equal(requested.body.responseStatus, 'recorded-locally-only');
   assert.equal((await call(`/api/hazards/${encodeURIComponent(id)}/resolve`, tokens.authority, {})).status, 409);
   time += 1000;
   await call('/api/observations', tokens.source, observation('clear-one', { finding: 'clear', observedAt: time }));
@@ -208,4 +213,16 @@ test('hazard type isolation and lighting survive the API', async t => {
   const rejected = await call('/api/observations', tokens.source, stale);
   assert.equal(rejected.status, 422); assert.equal(rejected.body.status, 'rejected');
   assert.equal((await call('/api/observations', tokens.source, stale)).body.replayed, true);
+});
+
+
+test('replay capacity is per source, exact replay remains readable and no extra mutation occurs', async t => {
+  const { server, call } = await start({ maxReplayEntriesPerSource: 1 }); t.after(() => server.shutdown());
+  const first = observation('first');
+  assert.equal((await call('/api/observations', tokens.source, first)).status, 200);
+  assert.equal((await call('/api/observations', tokens.source, first)).body.replayed, true);
+  const before = (await call('/api/events', tokens.reader)).body;
+  assert.equal((await call('/api/observations', tokens.source, observation('second'))).status, 429);
+  assert.deepEqual((await call('/api/events', tokens.reader)).body, before);
+  assert.equal((await call('/api/observations', tokens.second, observation('second'))).status, 200);
 });
